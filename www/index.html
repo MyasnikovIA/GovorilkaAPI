@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Говорилка — REST API</title>
+    <style>
+        :root {
+          --bg: #0f172a; --panel: #1e293b; --panel-2: #273449; --border: #334155;
+          --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --accent-2: #0ea5e9;
+          --ok: #22c55e; --err: #ef4444; --warn: #f59e0b;
+        }
+        * { box-sizing: border-box; }
+        html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font: 15px/1.5 "Segoe UI", Roboto, sans-serif; }
+        .wrap { max-width: 900px; margin: 0 auto; padding: 24px 16px 64px; }
+
+        header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px; }
+        h1 { margin: 0; font-size: 22px; }
+        h1 small { color: var(--muted); font-size: 13px; display: block; margin-top: 2px; }
+
+        .status { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; background: var(--panel); border: 1px solid var(--border); font-size: 13px; color: var(--muted); }
+        .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+        .dot.ok { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+        .dot.err { background: var(--err); box-shadow: 0 0 8px var(--err); }
+        .dot.wait { background: var(--warn); box-shadow: 0 0 8px var(--warn); }
+
+        .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 20px; margin-bottom: 16px; }
+        .panel h2 { margin: 0 0 14px; font-size: 14px; text-transform: uppercase; color: var(--muted); }
+
+        textarea { width: 100%; min-height: 120px; background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; font: inherit; outline: none; }
+        textarea:focus { border-color: var(--accent); }
+
+        .row { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
+        .field { display: flex; flex-direction: column; gap: 6px; flex: 1 1 220px; }
+        .field label { font-size: 12px; color: var(--muted); text-transform: uppercase; }
+        .field input { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; outline: none; }
+
+        .slider-row { display: flex; align-items: center; gap: 12px; }
+        .slider-row input[type=range] { flex: 1; accent-color: var(--accent); }
+        .slider-val { min-width: 42px; text-align: center; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 4px 8px; }
+
+        .counter { font-size: 12px; color: var(--muted); text-align: right; margin-top: 6px; }
+        .buttons { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
+        button { font: inherit; font-weight: 600; cursor: pointer; border: 1px solid transparent; border-radius: 10px; padding: 11px 18px; transition: 0.15s; display: inline-flex; align-items: center; gap: 8px; }
+        button:disabled { opacity: .5; cursor: not-allowed; }
+
+        .btn-primary { background: var(--accent-2); color: #00121f; }
+        .btn-secondary { background: transparent; color: var(--text); border-color: var(--border); }
+        .btn-stop { background: rgba(239, 68, 68, 0.1); color: var(--err); border-color: var(--err); }
+        .btn-stop:hover:not(:disabled) { background: rgba(239, 68, 68, 0.2); }
+
+        audio { width: 100%; margin-top: 16px; display: none; }
+        audio.show { display: block; }
+
+        .log { margin-top: 12px; font: 12px/1.5 ui-monospace, Consolas, monospace; background: #0b1220; border: 1px solid var(--border); border-radius: 10px; padding: 10px; max-height: 220px; overflow-y: auto; white-space: pre-wrap; }
+        .log .t { color: var(--muted); }
+        .log .ok { color: var(--ok); }
+        .log .err { color: var(--err); }
+        .log .warn { color: var(--warn); }
+    </style>
+</head>
+<body>
+<div class="wrap">
+    <header>
+        <h1>Говорилка REST API <small>озвучивание текста через Govorilka_cp.exe</small></h1>
+        <div class="status" id="status" title="Проверить снова">
+            <span class="dot wait"></span><span class="status-text">проверка…</span>
+        </div>
+    </header>
+
+    <div class="panel">
+        <h2>Текст</h2>
+        <textarea id="text" placeholder="Введите текст для озвучивания…" autofocus></textarea>
+        <div class="counter" id="counter">0 / 4000</div>
+
+        <div class="row">
+            <div class="field">
+                <label for="voice">Голос</label>
+                <input id="voice" placeholder="irina (по умолчанию)">
+            </div>
+            <div class="field">
+                <label for="speed">Скорость (0–100)</label>
+                <div class="slider-row">
+                    <input id="speed" type="range" min="0" max="100" step="5" value="90">
+                    <span class="slider-val" id="speed-val">90</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="buttons">
+            <button class="btn-primary" id="btn-play">▶ Прослушать в браузере</button>
+            <button class="btn-secondary" id="btn-server">🔊 Озвучить на сервере</button>
+            <button class="btn-stop" id="btn-stop" disabled>⏹ Остановить</button>
+            <button class="btn-secondary" id="btn-download" disabled>⬇ Скачать WAV</button>
+            <button class="btn-secondary" id="btn-clear">✕ Очистить</button>
+        </div>
+
+        <audio id="player" controls preload="none"></audio>
+    </div>
+
+    <div class="panel">
+        <h2>Журнал</h2>
+        <div class="log" id="log"><span class="t">// готов к работе</span></div>
+    </div>
+</div>
+
+<script>
+    (function () {
+      "use strict";
+
+      // Настройки API. Если API на другом сервере, укажите полный URL.
+      const API = 'http://192.168.15.20:8086';
+      const MAX_TEXT_LENGTH = 4000;
+
+      const $status = document.getElementById('status');
+      const $statusText = $status.querySelector('.status-text');
+      const $statusDot = $status.querySelector('.dot');
+      const $text = document.getElementById('text');
+      const $counter = document.getElementById('counter');
+      const $voice = document.getElementById('voice');
+      const $speed = document.getElementById('speed');
+      const $speedVal = document.getElementById('speed-val');
+      const $btnPlay = document.getElementById('btn-play');
+      const $btnServer = document.getElementById('btn-server');
+      const $btnStop = document.getElementById('btn-stop');
+      const $btnDownload = document.getElementById('btn-download');
+      const $btnClear = document.getElementById('btn-clear');
+      const $player = document.getElementById('player');
+      const $log = document.getElementById('log');
+
+      let busy = false;
+      let stopRequested = false;
+      let currentAbortController = null;
+      let lastWavUrl = null;
+
+      function log(msg, cls) {
+        const time = new Date().toLocaleTimeString();
+        const line = document.createElement('div');
+        line.innerHTML = '<span class="t">[' + time + ']</span> ' + (cls ? '<span class="' + cls + '">' + escapeHtml(msg) + '</span>' : escapeHtml(msg));
+        $log.appendChild(line);
+        $log.scrollTop = $log.scrollHeight;
+      }
+      function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+      async function ping() {
+        try {
+          const res = await fetch(API + '/api/ping', { cache: 'no-store' });
+          const data = await res.json();
+          const exeOk = !!data.exeExists;
+          $statusDot.className = 'dot ' + (exeOk ? 'ok' : 'err');
+          $statusText.textContent = exeOk ? 'онлайн' : 'exe не найден';
+        } catch (e) {
+          $statusDot.className = 'dot err';
+          $statusText.textContent = 'недоступен';
+        }
+      }
+      $status.addEventListener('click', ping);
+
+      function updateCounter() {
+        const n = $text.value.length;
+        $counter.textContent = n + ' / ' + MAX_TEXT_LENGTH;
+        $counter.classList.toggle('over', n > MAX_TEXT_LENGTH);
+      }
+      $text.addEventListener('input', updateCounter);
+      $speed.addEventListener('input', () => { $speedVal.textContent = $speed.value; });
+
+      function setBusy(b) {
+        busy = b;
+        $btnPlay.disabled = b;
+        $btnServer.disabled = b;
+        $btnStop.disabled = !b;
+      }
+
+      // --- Остановка воспроизведения ---
+      function stopPlayback() {
+        if (!busy) return;
+        stopRequested = true;
+        log('Команда остановки...', 'warn');
+
+        // 1. Прерываем текущий сетевой запрос к серверу
+        if (currentAbortController) {
+            currentAbortController.abort();
+            currentAbortController = null;
+        }
+
+        // 2. Останавливаем плеер
+        $player.pause();
+        $player.currentTime = 0;
+
+        // 3. Говорим серверу убить процесс Govorilka_cp.exe
+        fetch(API + '/api/stop', { method: 'POST' }).catch(() => {});
+
+        // 4. Разблокируем промис ожидания окончания аудио
+        if ($player.onended) $player.onended();
+      }
+      $btnStop.addEventListener('click', stopPlayback);
+
+      // --- Основная функция озвучки с разбивкой по предложениям ---
+      async function playInBrowser() {
+        if (busy) return;
+        const text = $text.value.trim();
+        if (!text) { log('Пустой текст', 'warn'); return; }
+
+        // Разбиваем текст на предложения по знакам препинания и переносам строк
+        const sentences = text.match(/[^.!?\n]+[.!?]*/g)
+            .map(s => s.trim())
+            .filter(s => s.length > 0);
+
+        if (sentences.length === 0) return;
+
+        setBusy(true);
+        stopRequested = false;
+        $btnDownload.disabled = true;
+        log(`Запуск очереди: ${sentences.length} предложений(я).`, 'ok');
+
+        for (let i = 0; i < sentences.length; i++) {
+            if (stopRequested) break;
+
+            const sentence = sentences[i];
+            log(`[${i+1}/${sentences.length}] Генерация: "${sentence.substring(0, 30)}..."`);
+
+            currentAbortController = new AbortController();
+            try {
+                const body = { text: sentence, speed: parseInt($speed.value, 10) };
+                if ($voice.value.trim()) body.voice = $voice.value.trim();
+
+                const res = await fetch(API + '/api/say/wav', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body),
+                    signal: currentAbortController.signal
+                });
+
+                if (!res.ok) {
+                    let err = 'HTTP ' + res.status;
+                    try { const j = await res.json(); if (j.message) err = j.message; } catch (_) {}
+                    throw new Error(err);
+                }
+
+                if (stopRequested) break;
+
+                const blob = await res.blob();
+                if (lastWavUrl) URL.revokeObjectURL(lastWavUrl);
+                lastWavUrl = URL.createObjectURL(blob);
+
+                $player.src = lastWavUrl;
+                $player.classList.add('show');
+                $btnDownload.disabled = false;
+
+                // Ждем окончания воспроизведения текущего куска
+                await new Promise((resolve, reject) => {
+                    $player.onended = resolve;
+                    $player.onerror = (e) => reject(new Error('Ошибка плеера'));
+                    $player.play().catch(reject);
+                });
+
+                if (stopRequested) break;
+                log(`[${i+1}/${sentences.length}] Воспроизведено`, 'ok');
+
+            } catch (e) {
+                if (e.name === 'AbortError') {
+                    log(`[${i+1}] Запрос отменен`, 'warn');
+                } else {
+                    log(`[${i+1}] Ошибка: ${e.message}`, 'err');
+                    break; // Останавливаем очередь при ошибке
+                }
+            } finally {
+                currentAbortController = null;
+            }
+        }
+
+        // Очистка после завершения или остановки
+        if (stopRequested) {
+            log('Озвучивание остановлено.', 'warn');
+            $player.pause();
+            $player.removeAttribute('src');
+            $player.load();
+            $player.classList.remove('show');
+        } else if (sentences.length > 0) {
+            log('Озвучивание завершено.', 'ok');
+        }
+
+        setBusy(false);
+        $player.onended = null;
+        $player.onerror = null;
+      }
+
+      // --- Озвучивание на сервере ---
+      async function sayOnServer() {
+        if (busy) return;
+        const text = $text.value.trim();
+        if (!text) return;
+
+        setBusy(true);
+        log('POST /api/say …');
+        try {
+            const body = { text: text, speed: parseInt($speed.value, 10) };
+            if ($voice.value.trim()) body.voice = $voice.value.trim();
+            const res = await fetch(API + '/api/say', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.message || 'Ошибка сервера');
+            log('Сервер озвучил текст!', 'ok');
+        } catch (e) {
+            log('Ошибка /api/say: ' + e.message, 'err');
+        } finally {
+            setBusy(false);
+        }
+      }
+
+      $btnPlay.addEventListener('click', playInBrowser);
+      $btnServer.addEventListener('click', sayOnServer);
+      $btnDownload.addEventListener('click', () => {
+        if (!lastWavUrl) return;
+        const a = document.createElement('a');
+        a.href = lastWavUrl; a.download = 'speech.wav';
+        document.body.appendChild(a); a.click(); a.remove();
+      });
+      $btnClear.addEventListener('click', () => {
+        $text.value = ''; $voice.value = ''; $speed.value = 90; $speedVal.textContent = '90';
+        updateCounter();
+        if (lastWavUrl) { URL.revokeObjectURL(lastWavUrl); lastWavUrl = null; }
+        $btnDownload.disabled = true;
+        $player.pause(); $player.removeAttribute('src'); $player.classList.remove('show');
+        $text.focus();
+      });
+
+      // Инициализация
+      updateCounter();
+      ping();
+    })();
+</script>
+</body>
+</html>
