@@ -198,6 +198,7 @@ curl -X POST "http://localhost:8080/api/tts" ^
 
 ```
 http://localhost:8080/api/tts?text=Привет&voice=irina&speed=90
+http://www.smwrap.ru:8086/api/say/wav?text=запуск голоса прям в браузере
 ```
 
 Браузер скачает WAV (или откроет встроенный плеер — зависит от настроек).
