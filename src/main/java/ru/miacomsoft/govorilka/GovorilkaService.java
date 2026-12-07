@@ -1,5 +1,8 @@
 package ru.miacomsoft.govorilka;
 
+import javax.sound.sampled.AudioFormat;
+import javax.sound.sampled.AudioInputStream;
+import javax.sound.sampled.AudioSystem;
 import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -75,6 +78,48 @@ public class GovorilkaService {
         cmd.add(outputFile.toAbsolutePath().toString());
         cmd.add(text);
         return run(cmd);
+    }
+
+    /**
+     * Генерирует PCM-поток (24000 Гц, 16 бит, моно), который ожидает веб-клиент.
+     */
+    public synchronized byte[] sayToPcm(String text, String voice, Integer speedVal) throws Exception {
+        Path tempWav = Files.createTempFile("govorilka_pcm_", ".wav");
+        try {
+            Result res = sayToWav(text, tempWav, voice, speedVal);
+            // Проверяем, создался ли файл и содержит ли он больше, чем просто заголовок (44 байта)
+            if (!Files.exists(tempWav) || Files.size(tempWav) <= 44) {
+                throw new Exception("WAV generation failed. exitCode=" + res.exitCode() + ", stderr=" + res.stderr());
+            }
+            return convertWavToPcm(tempWav);
+        } finally {
+            try { Files.deleteIfExists(tempWav); } catch (Exception ignored) {}
+        }
+    }
+
+    /**
+     * Читает WAV и конвертирует его в сырой PCM 24000Hz / 16-bit / Mono.
+     */
+    private byte[] convertWavToPcm(Path wavFile) throws Exception {
+        try (AudioInputStream ais = AudioSystem.getAudioInputStream(wavFile.toFile())) {
+            AudioFormat baseFormat = ais.getFormat();
+            // Целевой формат, который ожидает Web Audio API в Проекте 1
+            AudioFormat targetFormat = new AudioFormat(24000f, 16, 1, true, false);
+
+            if (baseFormat.matches(targetFormat)) {
+                // Если формат уже подходит, просто читаем данные (Java Sound API пропускает WAV-заголовок автоматически)
+                return ais.readAllBytes();
+            }
+
+            if (!AudioSystem.isConversionSupported(targetFormat, baseFormat)) {
+                throw new Exception("Cannot convert audio from " + baseFormat + " to " + targetFormat);
+            }
+
+            // Конвертируем (ресемплинг) в нужный формат
+            try (AudioInputStream converted = AudioSystem.getAudioInputStream(targetFormat, ais)) {
+                return converted.readAllBytes();
+            }
+        }
     }
 
     private Result run(List<String> cmd) throws Exception {
