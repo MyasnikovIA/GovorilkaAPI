@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Говорилка — PCM API (Интеграция)</title>
+    <style>
+        :root {
+          --bg: #0f172a; --panel: #1e293b; --panel-2: #273449; --border: #334155;
+          --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --accent-2: #0ea5e9;
+          --ok: #22c55e; --err: #ef4444; --warn: #f59e0b;
+        }
+        * { box-sizing: border-box; }
+        html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font: 15px/1.5 "Segoe UI", Roboto, sans-serif; }
+        .wrap { max-width: 900px; margin: 0 auto; padding: 24px 16px 64px; }
+        header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px; }
+        h1 { margin: 0; font-size: 22px; }
+        h1 small { color: var(--muted); font-size: 13px; display: block; margin-top: 2px; }
+
+        .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 20px; margin-bottom: 16px; }
+        .panel h2 { margin: 0 0 14px; font-size: 14px; text-transform: uppercase; color: var(--muted); }
+
+        textarea { width: 100%; min-height: 120px; background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; font: inherit; outline: none; resize: vertical; }
+        textarea:focus { border-color: var(--accent); }
+
+        .row { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
+        .field { display: flex; flex-direction: column; gap: 6px; flex: 1 1 220px; }
+        .field label { font-size: 12px; color: var(--muted); text-transform: uppercase; }
+        select { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; outline: none; font: inherit; }
+
+        .buttons { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
+        button { font: inherit; font-weight: 600; cursor: pointer; border: 1px solid transparent; border-radius: 10px; padding: 11px 18px; transition: 0.15s; display: inline-flex; align-items: center; gap: 8px; }
+        button:disabled { opacity: .5; cursor: not-allowed; }
+        .btn-primary { background: var(--accent-2); color: #00121f; }
+        .btn-stop { background: rgba(239, 68, 68, 0.1); color: var(--err); border-color: var(--err); }
+        .btn-stop:hover:not(:disabled) { background: rgba(239, 68, 68, 0.2); }
+
+        .log { margin-top: 12px; font: 12px/1.5 ui-monospace, Consolas, monospace; background: #0b1220; border: 1px solid var(--border); border-radius: 10px; padding: 10px; max-height: 220px; overflow-y: auto; white-space: pre-wrap; }
+        .log .t { color: var(--muted); }
+        .log .ok { color: var(--ok); }
+        .log .err { color: var(--err); }
+        .log .warn { color: var(--warn); }
+    </style>
+</head>
+<body>
+<div class="wrap">
+    <header>
+        <h1>Интеграция с PCM API <small>Новый эндпоинт /v1/tools/tts для Web Audio API</small></h1>
+    </header>
+
+    <div class="panel">
+        <h2>Текст</h2>
+        <textarea id="text" placeholder="Введите текст для генерации PCM...">Привет! Это проверка нового PCM эндпоинта, который отдаёт сырой звук для веб-клиента.</textarea>
+
+        <div class="row">
+            <div class="field">
+                <label for="voice">Голос (мапится на Говорилку)</label>
+                <select id="voice">
+                    <option value="stella">Stella (Женский → irina)</option>
+                    <option value="tide">Tide (Мужской → alexandr)</option>
+                </select>
+            </div>
+        </div>
+
+        <div class="buttons">
+            <button class="btn-primary" id="btn-play">▶ Сгенерировать и проиграть PCM</button>
+            <button class="btn-stop" id="btn-stop" disabled>⏹ Остановить</button>
+        </div>
+    </div>
+
+    <div class="panel">
+        <h2>Журнал</h2>
+        <div class="log" id="log"><span class="t">// готов к работе</span></div>
+    </div>
+</div>
+
+<script>
+    (function () {
+      "use strict";
+
+      // Адрес вашего Java-сервера (Проект 3)
+      const API = 'http://localhost:8086';
+
+      // Параметры сырого PCM, которые отдаёт наш новый сервер
+      const SAMPLE_RATE = 24000;
+
+      const $text = document.getElementById('text');
+      const $voice = document.getElementById('voice');
+      const $btnPlay = document.getElementById('btn-play');
+      const $btnStop = document.getElementById('btn-stop');
+      const $log = document.getElementById('log');
+
+      let audioCtx = null;
+      let currentSource = null;
+      let currentAbortController = null;
+
+      function log(msg, cls) {
+        const time = new Date().toLocaleTimeString();
+        const line = document.createElement('div');
+        line.innerHTML = '<span class="t">[' + time + ']</span> ' + (cls ? '<span class="' + cls + '">' + escapeHtml(msg) + '</span>' : escapeHtml(msg));
+        $log.appendChild(line);
+        $log.scrollTop = $log.scrollHeight;
+      }
+
+      function escapeHtml(s) {
+          return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+      }
+
+      // Инициализация AudioContext должна происходить по действию пользователя
+      function initAudioContext() {
+          if (!audioCtx) {
+              audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: SAMPLE_RATE });
+          }
+          if (audioCtx.state === 'suspended') {
+              audioCtx.resume();
+          }
+      }
+
+      async function playPcm() {
+        const text = $text.value.trim();
+        if (!text) {
+            log('Пустой текст', 'warn');
+            return;
+        }
+
+        initAudioContext();
+
+        $btnPlay.disabled = true;
+        $btnStop.disabled = false;
+        currentAbortController = new AbortController();
+
+        log(`POST /v1/tools/tts (voice: ${$voice.value})...`);
+
+        try {
+            const res = await fetch(API + '/v1/tools/tts', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    text: text,
+                    voice_id: $voice.value,
+                    format: "pcm"
+                }),
+                signal: currentAbortController.signal
+            });
+
+            if (!res.ok) {
+                let err = 'HTTP ' + res.status;
+                try { const j = await res.json(); if (j.message) err = j.message; } catch (_) {}
+                throw new Error(err);
+            }
+
+            log('Получение PCM данных...');
+            const arrayBuffer = await res.arrayBuffer();
+            log(`Получено ${arrayBuffer.byteLength} байт. Декодирование...`, 'ok');
+
+            // Конвертация Raw PCM (Int16) в Float32 для Web Audio API
+            const int16Array = new Int16Array(arrayBuffer);
+            const float32Array = new Float32Array(int16Array.length);
+
+            for (let i = 0; i < int16Array.length; i++) {
+                // Делим на 32768 (0x8000), чтобы получить диапазон от -1.0 до 1.0
+                float32Array[i] = int16Array[i] / 32768.0;
+            }
+
+            // Создаём аудио-буфер (1 канал, длина сэмплов, частота 24000)
+            const audioBuffer = audioCtx.createBuffer(1, float32Array.length, SAMPLE_RATE);
+            audioBuffer.copyToChannel(float32Array, 0);
+
+            // Воспроизводим
+            currentSource = audioCtx.createBufferSource();
+            currentSource.buffer = audioBuffer;
+            currentSource.connect(audioCtx.destination);
+
+            currentSource.onended = () => {
+                log('Воспроизведение завершено', 'ok');
+                stopPlayback(false);
+            };
+
+            currentSource.start(0);
+            log('Воспроизведение запущено', 'ok');
+
+        } catch (e) {
+            if (e.name === 'AbortError') {
+                log('Запрос отменен пользователем', 'warn');
+            } else {
+                log('Ошибка: ' + e.message, 'err');
+            }
+            stopPlayback(false);
+        }
+      }
+
+      function stopPlayback(abortFetch = true) {
+          if (abortFetch && currentAbortController) {
+              currentAbortController.abort();
+              currentAbortController = null;
+          }
+
+          if (currentSource) {
+              try { currentSource.stop(); } catch(e) {}
+              currentSource.disconnect();
+              currentSource = null;
+          }
+
+          $btnPlay.disabled = false;
+          $btnStop.disabled = true;
+      }
+
+      $btnPlay.addEventListener('click', playPcm);
+      $btnStop.addEventListener('click', () => {
+          log('Остановка...', 'warn');
+          stopPlayback(true);
+      });
+
+    })();
+</script>
+</body>
+</html>

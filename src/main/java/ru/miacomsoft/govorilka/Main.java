@@ -82,8 +82,86 @@ public class Main {
             catch (Throwable t) { sendJson(ctx, 500, errorResponse("Unhandled: " + t.getMessage())); }
         });
 
+        // =====================================================================
+        // НОВЫЙ ФУНКЦИОНАЛ: Совместимость с API DeepSeek (Проект 1)
+        // =====================================================================
+
+        // Проект 1 делает запросы на /v1/tools/tts
+        app.post("/v1/tools/tts", Main::handleProject1Tts);
+
+        // На случай, если клиент использует префикс /anthropic
+        app.post("/anthropic/v1/tools/tts", Main::handleProject1Tts);
+
+        // =====================================================================
+
         app.start("0.0.0.0", port);
         System.out.println("Govorilka API запущен на http://0.0.0.0:" + port);
+    }
+
+    /**
+     * Обработчик TTS-запроса от Проекта 1 (Web-клиент).
+     * Принимает JSON: {"text": "...", "voice_id": "stella", "format": "pcm"}
+     * Возвращает сырой PCM-поток (24000 Гц, 16 бит, моно).
+     */
+    private static void handleProject1Tts(Context ctx) {
+        try {
+            String body = ctx.body();
+            if (body == null || body.isBlank()) {
+                sendJson(ctx, 400, errorResponse("Empty body"));
+                return;
+            }
+
+            JSONObject req = new JSONObject(body);
+            String text = req.optString("text", "").trim();
+
+            if (text.isEmpty()) {
+                sendJson(ctx, 400, errorResponse("Field 'text' is required"));
+                return;
+            }
+
+            if (text.length() > MAX_TEXT_LENGTH) {
+                sendJson(ctx, 413, errorResponse("Text too long (max " + MAX_TEXT_LENGTH + " chars)"));
+                return;
+            }
+
+            // Проект 1 отправляет voice_id "stella" (женский) или "tide" (мужской).
+            // Мапим их на голоса Говорилки. Если пришел другой ID - используем дефолт.
+            String requestedVoice = req.optString("voice_id", "").toLowerCase();
+            String govVoice = "irina"; // Женский по умолчанию
+            if (requestedVoice.contains("tide")) {
+                govVoice = "alexandr"; // Мужской
+            }
+
+            // Генерируем PCM напрямую
+            byte[] pcmBytes = GovorilkaServiceInstance.getInstance().sayToPcm(text, govVoice, null);
+
+            // Настраиваем заголовки для отдачи бинарного потока
+            ctx.status(200);
+            ctx.contentType("application/octet-stream");
+            ctx.header("Cache-Control", "no-store");
+            ctx.header("Content-Length", String.valueOf(pcmBytes.length));
+            ctx.result(pcmBytes);
+
+        } catch (Exception e) {
+            e.printStackTrace();
+            sendJson(ctx, 500, errorResponse("TTS generation failed: " + e.getMessage()));
+        }
+    }
+
+    // Вспомогательный синглтон для доступа к сервису из статических методов (если нужно)
+    // или можно передавать service через лямбду, но для Javalin-хэндлера так проще.
+    private static class GovorilkaServiceInstance {
+        private static GovorilkaService instance;
+        public static GovorilkaService getInstance() {
+            if (instance == null) {
+                String exePathRaw = System.getProperty("govorilka.exe");
+                if (exePathRaw == null || exePathRaw.isBlank()) {
+                    exePathRaw = resolveDefaultExe();
+                }
+                instance = new GovorilkaService(exePathRaw);
+            }
+            return instance;
+        }
     }
 
     private static Map<String, Object> errorResponse(String message) {
